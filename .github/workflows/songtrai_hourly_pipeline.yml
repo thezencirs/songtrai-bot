@@ -2,9 +2,8 @@ name: "🎵 Şarkıların Anlamı (@songtraibot) — 11 Dil (%50 Popüler İngil
 
 on:
   schedule:
-    # Sabah 2 (09:00, 10:00 TSİ = 06:00, 07:00 UTC) ve Akşam 2 (19:00, 20:00 TSİ = 16:00, 17:00 UTC)
-    # olmak üzere günde 4 sıralı paylaşım üretir.
-    - cron: "0 6,7,16,17 * * *"
+    # Sabah 10:00 TSİ (07:00 UTC) ve Akşam 20:00 TSİ (17:00 UTC) olmak üzere günde 2 yüksek kaliteli paylaşım.
+    - cron: "0 7,17 * * *"
   workflow_dispatch:
     inputs:
       language:
