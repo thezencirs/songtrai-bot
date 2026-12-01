@@ -46,7 +46,52 @@ YOUTUBE_STUDIO_UPLOAD_URL = f"https://studio.youtube.com/channel/{YOUTUBE_CHANNE
 YOUTUBE_CDP_PORT = 9233
 YOUTUBE_PROFILE_DIR = Path(r"C:\Users\zenci\.gemini\antigravity\scratch\youtube_chrome_profile")
 
-SCHEDULED_SLOTS_TRT = ["09:00", "10:00", "19:00", "20:00"]
+SCHEDULED_SLOTS_TRT = ["10:00", "20:00"]
+
+# YouTube (@gufteai) için yalnızca Türkiye + Global arama hacmi ÇOK YÜKSEK Mega-Hit şarkılar!
+# (Düşük izlenmeli niş Çince/Hintçe şarkılar YouTube otomatik kuyruğundan çıkarıldı.)
+YOUTUBE_MEGA_VIRAL_QUEUE: List[Tuple[str, str]] = [
+    ("ingilizce", "Adele Rolling in the Deep"),
+    ("fransizca", "Zaz Je veux"),
+    ("ingilizce", "Eminem Mockingbird"),
+    ("ispanyolca", "Shakira Whenever Wherever"),
+    ("ingilizce", "Linkin Park In The End"),
+    ("italyanca", "Måneskin Beggin"),
+    ("ingilizce", "Coldplay Viva La Vida"),
+    ("arapca", "Amr Diab Habibi Ya Nour El Ain"),
+    ("ingilizce", "Sia Chandelier"),
+    ("fransizca", "Stromae Tous les mêmes"),
+    ("ingilizce", "The Weeknd Save Your Tears"),
+    ("korece", "BTS Dynamite"),
+    ("ingilizce", "Lana Del Rey Young and Beautiful"),
+    ("ispanyolca", "Luis Fonsi Despacito"),
+    ("ingilizce", "Billie Eilish lovely"),
+    ("japonca", "YOASOBI Yoru ni Kakeru"),
+    ("ingilizce", "Bruno Mars When I Was Your Man"),
+    ("fransizca", "Indila Love Story"),
+    ("ingilizce", "Rihanna Diamonds"),
+    ("italyanca", "Eros Ramazzotti Più bella cosa"),
+    ("ingilizce", "Adele Skyfall"),
+    ("arapca", "Fairuz Kifak Inta"),
+    ("ingilizce", "Queen Bohemian Rhapsody"),
+    ("ispanyolca", "Enrique Iglesias Bailando"),
+    ("ingilizce", "Radiohead Creep"),
+    ("korece", "BLACKPINK How You Like That"),
+    ("ingilizce", "Sam Smith Stay With Me"),
+    ("fransizca", "Lara Fabian Je t'aime"),
+    ("ingilizce", "Nirvana Smells Like Teen Spirit"),
+    ("ingilizce", "Céline Dion My Heart Will Go On"),
+    ("ingilizce", "John Legend All of Me"),
+    ("ingilizce", "James Arthur Say You Won't Let Go"),
+    ("ingilizce", "Maroon 5 Memories"),
+    ("ingilizce", "Glass Animals Heat Waves"),
+    ("ingilizce", "Passenger Let Her Go"),
+    ("ingilizce", "OneRepublic Counting Stars"),
+    ("ingilizce", "The Weeknd Starboy"),
+    ("ingilizce", "Ed Sheeran Shape of You"),
+    ("ingilizce", "Adele Set Fire to the Rain"),
+    ("ingilizce", "Eminem Lose Yourself"),
+]
 
 # Kanalda halihazırda yüklü olan 18 şarkının başlangıç listesi (tekrar yüklemeyi önler)
 INITIAL_UPLOADED_SONG_IDS = [
@@ -174,7 +219,7 @@ def build_youtube_ordered_description(song: Dict[str, Any]) -> str:
         "",
         "📌 Bu şarkıda sizi en çok etkileyen dize hangisi oldu? Çevirisini istediğiniz sıradaki şarkıyı yorumlara yazın! Güfte (@gufteai) kanalımıza abone olup videoyu beğenmeyi unutmayın 👇🔔",
         "",
-        "📅 YAYIN TAKVİMİMİZ: Her Gün Sabah 09:00 - 10:00 ve Akşam 19:00 - 20:00",
+        "📅 YAYIN TAKVİMİMİZ: Her Gün Sabah 10:00 ve Akşam 20:00",
         "",
         f"#shorts #şarkıçevirileri #türkçeçeviri #lyrics #music #çevirişarkılar #{lang_tag}şarkılar #{artist_tag} #{title_tag} #gufteai #keşfet",
     ])
@@ -274,57 +319,59 @@ def mark_youtube_song_uploaded(song: Dict[str, Any], yt_url: str, slot_label: st
 
 def select_next_youtube_viral_song(force_language: str = "otomatik") -> Dict[str, Any]:
     """
-    YouTube @gufteai kanalında henüz paylaşılmamış, izlenme ve viral potansiyeli en yüksek
-    meşhur şarkıyı sırayla seçer.
+    YouTube @gufteai kanalında henüz paylaşılmamış, Türkiye + Global arama hacmi
+    ve viral potansiyeli EN YÜKSEK mega-hit şarkıyı seçer.
+    (Düşük izlenmeli niş Çince/Hintçe şarkılar otomatik YouTube rotasyonuna alınmaz.)
     """
-    from song_catalog_10langs import SONG_MASTER_CATALOG, LANGUAGE_ROTATION_ORDER, normalize_language_key
+    import hashlib
+    from song_catalog_10langs import (
+        SONG_MASTER_CATALOG,
+        LANGUAGE_META,
+        normalize_language_key,
+        build_live_song_concept_from_query,
+        _discover_unused_extended_hit,
+    )
 
     yt_uploaded = set(load_youtube_uploaded_ids())
-
-    # @gufteai kanalında en yüksek izlenme getiren viral öncelik sırası
-    viral_priority_ids = [
-        "en_lady_gaga_bruno_die_with_a_smile",
-        "en_billie_eilish_birds_of_a_feather",
-        "fr_stromae_pomme_ma_meilleure_ennemie",
-        "en_lana_del_rey_summertime_sadness",
-        "ar_sherine_kalam_eineh",
-        "en_tom_odell_another_love",
-        "ru_polina_gagarina_kukushka",
-        "en_sia_unstoppable",
-        "fr_slimane_mon_amour",
-        "en_coldplay_yellow",
-        "ko_jung_kook_seven",
-        "es_rosalia_despecha",
-        "it_maneskin_zitti_e_buoni",
-        "ar_elissa_aa_bali_habibi",
-        "en_miley_cyrus_flowers",
-        "ru_miyagi_i_got_love",
-        "fr_stromae_papaoutai",
-        "en_harry_styles_as_it_was",
-        "ko_fifty_fifty_cupid",
-        "es_karol_g_shakira_tqg",
-        "de_ayliva_haesslich",
-        "it_andrea_bocelli_con_te_partiro",
-        "ar_nancy_ajram_ya_tabtab",
-        "ja_yoasobi_idol",
-        "hi_jubin_nautiyal_raataan_lambiyan",
-    ]
+    allowed_yt_langs = ["ingilizce", "fransizca", "ispanyolca", "italyanca", "arapca", "korece", "japonca", "rusca", "almanca"]
 
     norm_lang = normalize_language_key(force_language)
     if norm_lang != "otomatik":
+        for lang_k, q_str in YOUTUBE_MEGA_VIRAL_QUEUE:
+            if lang_k != norm_lang:
+                continue
+            lmeta = LANGUAGE_META.get(lang_k, LANGUAGE_META["ingilizce"])
+            q_hash = hashlib.md5(q_str.strip().lower().encode("utf-8")).hexdigest()[:6]
+            cand_id = f"custom_{lmeta['code'].lower()}_{q_hash}"
+            if cand_id not in yt_uploaded:
+                return build_live_song_concept_from_query(q_str, forced_lang=lang_k, skip_catalog_match=True)
         for s in SONG_MASTER_CATALOG:
             if s["language"] == norm_lang and s["id"] not in yt_uploaded:
                 return json.loads(json.dumps(s))
+        ext_hit = _discover_unused_extended_hit(norm_lang, list(yt_uploaded))
+        if ext_hit is not None:
+            return ext_hit
 
-    for pid in viral_priority_ids:
-        if pid not in yt_uploaded:
-            found = next((s for s in SONG_MASTER_CATALOG if s["id"] == pid), None)
-            if found:
-                return json.loads(json.dumps(found))
+    # 1) Öncelik: Yalnızca Mega-Viral, Yüksek Aranan Küresel Hit Kuyruğu
+    for lang_k, q_str in YOUTUBE_MEGA_VIRAL_QUEUE:
+        lmeta = LANGUAGE_META.get(lang_k, LANGUAGE_META["ingilizce"])
+        q_hash = hashlib.md5(q_str.strip().lower().encode("utf-8")).hexdigest()[:6]
+        cand_id = f"custom_{lmeta['code'].lower()}_{q_hash}"
+        if cand_id not in yt_uploaded:
+            return build_live_song_concept_from_query(q_str, forced_lang=lang_k, skip_catalog_match=True)
 
+    # 2) Katalogdaki kalan yüksek aranan diller (Çince & Hintçe hariç)
     for s in SONG_MASTER_CATALOG:
-        if s["id"] not in yt_uploaded:
+        if s["language"] in allowed_yt_langs and s["id"] not in yt_uploaded:
             return json.loads(json.dumps(s))
+
+    # 3) Genişletilmiş hit havuzu (yalnızca yüksek aranan diller)
+    start_idx = len(yt_uploaded) % len(allowed_yt_langs)
+    for offset in range(len(allowed_yt_langs)):
+        target_l = allowed_yt_langs[(start_idx + offset) % len(allowed_yt_langs)]
+        ext_hit = _discover_unused_extended_hit(target_l, list(yt_uploaded))
+        if ext_hit is not None:
+            return ext_hit
 
     return json.loads(json.dumps(SONG_MASTER_CATALOG[len(yt_uploaded) % len(SONG_MASTER_CATALOG)]))
 
@@ -399,8 +446,10 @@ def publish_song_to_youtube_gufteai(
             "error": f"Harf sayısı doğrulaması başarısız! Başlık: {yt_pkg['title_char_count']}, Açıklama: {yt_pkg['description_char_count']}",
         }
 
-    # Çeviri QA son denetimi
+    # Çeviri QA ve MP4 Ses/Video Bütünlük ("video devam ediyor ses yok" / "donma kasma") son denetimi
     audit_package_before_telegram_publish(song, yt_pkg["description"])
+    from render_songtrai_reels import verify_rendered_mp4_integrity
+    verify_rendered_mp4_integrity(str(video_path), expected_duration=20.0)
 
     # Dosya adını başlıkla eşleştir (YouTube Studio varsayılan başlık olarak dosya adını okur)
     named_dir = OUTPUT_DIR / "_yt_named"
@@ -503,7 +552,27 @@ def publish_song_to_youtube_gufteai(
 
         cdp("DOM.setFileInputFiles", {"nodeId": node_id, "files": [str(upload_file)]})
         print(f"📤 [YouTube Studio Yükleme Başladı]: {upload_file.name}")
-        pump(10.0)
+        pump(12.0)
+
+        # Yükleme ilerlemesini (0%..100%) kontrol et; dosya yüklemesi devam ederken asla sekmeden ayrılma!
+        for wait_i in range(25):
+            prog_txt = cdp(
+                "Runtime.evaluate",
+                {
+                    "expression": """(() => {
+                        const p = document.querySelector('ytcp-uploads-dialog .progress-label, span.progress-label');
+                        return p ? (p.innerText || '').trim() : '';
+                    })()""",
+                    "returnByValue": True,
+                },
+            ).get("result", {}).get("value", "")
+            if not prog_txt or ("Yükleme tamamlandı" in prog_txt or "Kontroller" in prog_txt or "İşleme" in prog_txt or "Checks" in prog_txt or "Upload complete" in prog_txt):
+                break
+            if "%" in prog_txt and "Yükleniyor" in prog_txt:
+                print(f"⏳ [YouTube Dosya Yükleniyor ({wait_i+1}/25)]: {prog_txt}")
+                pump(3.0)
+            else:
+                break
 
         # 3) Başlık ve Sıralı Açıklama kutularını Polymer/Lit uyumlu execCommand('selectAll') + execCommand('insertText') ile doldur
         title_json = json.dumps(yt_pkg["title"], ensure_ascii=False)
@@ -589,16 +658,20 @@ def publish_song_to_youtube_gufteai(
             ).get("result", {}).get("value", '""')
         )
 
-        # 7) Herkese Açık (PUBLIC) radyo butonunu seç, Polymer'in 'Yayınla' butonunu aktif etmesi için 2sn bekle
+        # 7) Herkese Açık (PUBLIC) radyo butonunu seç, aria-checked==='true' olana dek doğrula ve 2sn bekle
         cdp(
             "Runtime.evaluate",
             {
                 "expression": """(function() {
                     const pub = document.querySelector('tp-yt-paper-radio-button[name="PUBLIC"]');
                     if (pub) {
-                        pub.click();
-                        const rc = pub.querySelector('#radioContainer, #offRadio, #onRadio');
-                        if (rc) rc.click();
+                        if (pub.getAttribute('aria-checked') !== 'true') {
+                            pub.click();
+                        }
+                        if (pub.getAttribute('aria-checked') !== 'true') {
+                            const rc = pub.querySelector('#radioContainer, #offRadio');
+                            if (rc) rc.click();
+                        }
                     }
                 })()""",
                 "returnByValue": True,
@@ -606,7 +679,7 @@ def publish_song_to_youtube_gufteai(
         )
         pump(2.0)
 
-        # 8) 'Yayınla' (#done-button) butonuna tıkla
+        # 8) 'Yayınla' (#done-button) butonuna tıkla + olası 'Yine de yayınla' (Publish anyway) onay penceresini geç
         pub_res = cdp(
             "Runtime.evaluate",
             {
@@ -621,7 +694,42 @@ def publish_song_to_youtube_gufteai(
                 "returnByValue": True,
             },
         ).get("result", {}).get("value", "")
-        pump(10.0)
+        pump(3.5)
+        cdp(
+            "Runtime.evaluate",
+            {
+                "expression": """(function() {
+                    const confirmBtns = Array.from(document.querySelectorAll('ytcp-button, button'));
+                    const pubAnyway = confirmBtns.find(b => /Yine de yayınla|Publish anyway/i.test(b.innerText || ''));
+                    if (pubAnyway) pubAnyway.click();
+                })()""",
+                "returnByValue": True,
+            },
+        )
+
+        # Dosya yüklemesi veya 'Video yükleniyor' penceresi tamamen kapanana dek bekle (yarım yüklemeyi %100 önler!)
+        for finish_i in range(30):
+            pump(2.5)
+            still_uploading = cdp(
+                "Runtime.evaluate",
+                {
+                    "expression": """(() => {
+                        const dlg = document.querySelector('ytcp-uploads-dialog, ytcp-uploads-still-processing-dialog');
+                        const txt = dlg ? (dlg.innerText || '') : '';
+                        if (/Yükleniyor|Uploading|%\\s*yüklendi/i.test(txt) && !/Yükleme tamamlandı|Video yayınlandı|Kapat|Close/i.test(txt)) {
+                            return txt.replace(/\\n+/g, ' ').slice(0, 120);
+                        }
+                        const closeBtn = document.querySelector('ytcp-uploads-still-processing-dialog #close-button, ytcp-video-share-dialog #close-button');
+                        if (closeBtn) closeBtn.click();
+                        return '';
+                    })()""",
+                    "returnByValue": True,
+                },
+            ).get("result", {}).get("value", "")
+            if not still_uploading:
+                break
+            print(f"⏳ [YouTube Yükleme Tamamlanması Bekleniyor ({finish_i+1}/30)]: {still_uploading}")
+        pump(4.0)
 
         shot_path = OUTPUT_DIR / "youtube_last_publish_proof.png"
         mark_youtube_song_uploaded(song, yt_url=short_url, slot_label=slot_label)
@@ -699,8 +807,9 @@ def run_gufteai_channel_analytics(
         cdp("Page.navigate", {"url": YOUTUBE_SHORTS_URL})
         time.sleep(4.5)
 
-        cdp("Runtime.evaluate", {"expression": "window.scrollTo(0, 3000)"})
-        time.sleep(2.0)
+        for sc_y in (1800, 4200, 7500):
+            cdp("Runtime.evaluate", {"expression": f"window.scrollTo(0, {sc_y})"})
+            time.sleep(1.4)
 
         raw_info = cdp(
             "Runtime.evaluate",
@@ -866,7 +975,7 @@ def format_youtube_telegram_control_report(
         f"• 📈 <b>Toplam İzlenme:</b> <b>{tot_v:,}</b> görüntüleme (<i>+{v_d:,} yeni</i>)",
         f"• 👥 <b>Abone Sayısı:</b> <b>{subs}</b> abone (<i>+{subs_d} yeni</i> | Hedef: 1.000)",
         f"• 🎬 <b>Yayındaki Shorts Sayısı:</b> <b>{v_cnt}</b> video (Video Başına Ort: <b>{avg_v:,}</b> izlenme)",
-        f"• ⏰ <b>4'lü Günlük Otomasyon:</b> Sabah <code>09:00</code>, <code>10:00</code> | Akşam <code>19:00</code>, <code>20:00</code>",
+        f"• ⏰ <b>2'li Kalite Odaklı Otomasyon:</b> Sabah <code>10:00</code> | Akşam <code>20:00</code> (0.00sn Saf Şarkı + Görsel Kanca)",
         "",
         "🏆 <b>KANALDA EN ÇOK İZLENEN İLK 5 SHORTS:</b>",
     ]
