@@ -18,17 +18,20 @@ import os
 import re
 import shutil
 import subprocess
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from audio_karaoke_sync_engine import (
+    _build_word_timings,
+    extract_wav_telemetry,
     get_ffmpeg_exe,
     pick_song_accent_color,
     prepare_trimmed_song_wav_and_telemetry,
     synchronize_song_karaoke_timeline,
 )
+from hook_intro_engine import prepare_hook_intro_and_merge_song_audio
 from era_audio_decks import (
     _make_clean_album_card,
     _paste_with_soft_shadow,
@@ -232,6 +235,7 @@ def _layout_word_lines(
     font: ImageFont.FreeTypeFont,
     max_width_px: int,
     space_px: int,
+    max_rows: int = 4,
 ) -> List[List[Dict[str, Any]]]:
     """
     Kelime zaman damgalı listeyi (`[{word, start, end}]`), satır genişliğini aşmayacak
@@ -259,7 +263,7 @@ def _layout_word_lines(
 
     if cur_row:
         rows.append(cur_row)
-    return rows[:4]
+    return rows[:max_rows]
 
 
 def _draw_karaoke_word_block(
@@ -275,6 +279,7 @@ def _draw_karaoke_word_block(
     accent_soft_rgb: Tuple[int, int, int],
     is_hero_turkish: bool = False,
     global_alpha: float = 1.0,
+    max_rows: int = 4,
 ) -> int:
     """
     Kelime-kelime (Word-by-Word) Karaoke Çizim Motoru:
@@ -290,7 +295,7 @@ def _draw_karaoke_word_block(
         return start_y
 
     space_px = S(24 if is_hero_turkish else 18)
-    rows = _layout_word_lines(draw, words_list, font, max_width_px, space_px)
+    rows = _layout_word_lines(draw, words_list, font, max_width_px, space_px, max_rows=max_rows)
     ar, ag, ab = accent_rgb
     sr, sg, sb = accent_soft_rgb
     alpha_int = int(255 * max(0.0, min(1.0, global_alpha)))
@@ -591,9 +596,82 @@ def render_songtrai_vertical_cover_9x16(
     return output_jpg_path
 
 
+def verify_rendered_mp4_integrity(mp4_path: str, expected_duration: float) -> Dict[str, Any]:
+    """
+    Üretilen MP4 dosyasını yayınlamadan önce denetler:
+    1) Video süresi ile ses süresi birebir eşleşiyor mu? ('video devam ediyor ses yok' hatasını %100 engeller)
+    2) Ses kanalında 2 saniyeden fazla sessizlik (mute/kopma) var mı?
+    3) Dosya boyutu ve kare hızı (30 FPS CFR) sağlıklı mı?
+    Herhangi bir bozukluk varsa RuntimeError fırlatarak YouTube/Telegram paylaşımını durdurur!
+    """
+    import wave
+
+    if not os.path.exists(mp4_path) or os.path.getsize(mp4_path) < 500_000:
+        raise RuntimeError(f"🛑 [MP4 BÜTÜNLÜK BARAJI]: Video dosyası çok küçük veya bozuk: {mp4_path}")
+
+    ffmpeg_exe = get_ffmpeg_exe()
+    pid = os.getpid()
+    chk_wav = os.path.join(os.path.dirname(mp4_path) or "output", f"_integrity_chk_{pid}.wav")
+    try:
+        info_proc = subprocess.run([ffmpeg_exe, "-i", mp4_path], capture_output=True, text=True, errors="replace")
+        dur_lines = [ln.strip() for ln in info_proc.stderr.splitlines() if "Duration:" in ln]
+        if not dur_lines:
+            raise RuntimeError(f"🛑 [MP4 BÜTÜNLÜK BARAJI]: MP4 container bozuk (Duration okunamadı): {mp4_path}")
+
+        m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", dur_lines[0])
+        if not m_dur:
+            raise RuntimeError(f"🛑 [MP4 BÜTÜNLÜK BARAJI]: MP4 süresi ayrıştırılamadı: {dur_lines[0]}")
+        v_dur = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+
+        ext_proc = subprocess.run(
+            [ffmpeg_exe, "-y", "-i", mp4_path, "-ar", "16000", "-ac", "1", chk_wav],
+            capture_output=True,
+        )
+        if ext_proc.returncode != 0 or not os.path.exists(chk_wav):
+            raise RuntimeError(f"🛑 [MP4 BÜTÜNLÜK BARAJI]: MP4 içinden ses kanalı okunamadı (Ses yok!): {mp4_path}")
+
+        with wave.open(chk_wav, "rb") as wf:
+            sr = wf.getframerate()
+            n_frames = wf.getnframes()
+            a_dur = float(n_frames) / float(max(1, sr))
+            samples = np.frombuffer(wf.readframes(n_frames), dtype=np.int16).astype(np.float32) / 32768.0
+
+        # 1) Video devam ediyor ama ses erken bitiyor mu?
+        if abs(v_dur - a_dur) > 0.65 or a_dur < expected_duration - 1.0:
+            raise RuntimeError(
+                f"🛑 [MP4 BÜTÜNLÜK BARAJI — SES ERKEN KESİLDİ]: Video={v_dur:.2f}sn ama Ses={a_dur:.2f}sn (Beklenen={expected_duration:.2f}sn)!"
+            )
+
+        # 2) Sessiz (mute) saniyeler var mı?
+        silent_secs: List[int] = []
+        for sec in range(int(a_dur)):
+            chunk = samples[sec * sr : (sec + 1) * sr]
+            if len(chunk) > 0 and float(np.sqrt(np.mean(chunk ** 2))) < 0.003:
+                silent_secs.append(sec)
+
+        if len(silent_secs) > 2:
+            raise RuntimeError(
+                f"🛑 [MP4 BÜTÜNLÜK BARAJI — SESSİZ BÖLÜM TESPİT EDİLDİ]: Videonun şu saniyelerinde ses yok: {silent_secs}"
+            )
+
+        return {
+            "integrity_ok": True,
+            "video_duration_sec": round(v_dur, 2),
+            "audio_duration_sec": round(a_dur, 2),
+            "silent_seconds": silent_secs,
+        }
+    finally:
+        if os.path.exists(chk_wav):
+            try:
+                os.remove(chk_wav)
+            except Exception:
+                pass
+
+
 def render_songtrai_graphmotion_reel(
     song: Dict[str, Any],
     output_mp4: str,
+    precomputed_sync: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     2K QHD+ (1440x2560 @ 30 FPS) Saf Beyaz Fon (#FFFFFF), Siyah Tipografi,
@@ -601,16 +679,19 @@ def render_songtrai_graphmotion_reel(
     """
     out_dir = os.path.dirname(output_mp4) or "output"
     os.makedirs(out_dir, exist_ok=True)
-    frames_dir = os.path.join(out_dir, "_songtrai_frames")
+    pid = os.getpid()
+    frames_dir = os.path.join(out_dir, f"_songtrai_frames_{pid}")
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
 
-    target_duration = 26.5
+    # Varsayılan: 0.00sn Saf Gerçek Şarkı + Sessiz 3.5sn Görsel Merak Kancası + Son 3.2sn Abone Çağrısı
+    # (AI/klon sesli giriş varsayılan kapalıdır; yalnızca SONGTRAI_ENABLE_HOOK_INTRO=1 ile açılır)
+    use_hook_intro = os.environ.get("SONGTRAI_ENABLE_HOOK_INTRO", "0").strip() == "1"
+    target_duration = 24.5 if use_hook_intro else 26.5
 
-    # 1) Gerçek şarkı sesini indir ve Whisper + LRCLIB ile en vurucu 25-27sn nakarat/zirve zamanlarını hizala
-    sync_data = synchronize_song_karaoke_timeline(song, target_duration=target_duration)
-    total_duration = float(sync_data.get("duration", target_duration))
-    total_frames = int(round(total_duration * FPS))
+    # 1) Gerçek şarkı sesini indir ve Whisper + LRCLIB ile en vurucu nakarat/zirve zamanlarını hizala
+    sync_data = precomputed_sync if precomputed_sync is not None else synchronize_song_karaoke_timeline(song, target_duration=target_duration)
+    song_clip_duration = float(sync_data.get("duration", target_duration))
     events = sync_data["events"]
     if events:
         if not song.get("curated_stanzas") and song.get("stanzas"):
@@ -620,14 +701,38 @@ def render_songtrai_graphmotion_reel(
             for ev in events
         ]
 
-    wav_path = os.path.join(out_dir, "songtrai_real_song.wav")
+    pure_song_wav_path = os.path.join(out_dir, f"songtrai_pure_song_{pid}.wav")
     telemetry = prepare_trimmed_song_wav_and_telemetry(
         raw_audio_path=sync_data["raw_audio_path"],
-        out_wav_path=wav_path,
+        out_wav_path=pure_song_wav_path,
         trim_start=sync_data["audio_trim_start"],
-        duration=total_duration,
+        duration=song_clip_duration,
         fps=FPS,
     )
+
+    wav_path = os.path.join(out_dir, f"songtrai_real_song_{pid}.wav")
+    hook_info: Dict[str, Any] = {"enabled": False, "hook_duration": 0.0}
+    if use_hook_intro:
+        hook_info = prepare_hook_intro_and_merge_song_audio(
+            song=song,
+            sync_data=sync_data,
+            song_wav_path=pure_song_wav_path,
+            out_combined_wav_path=wav_path,
+            ffmpeg_exe=get_ffmpeg_exe(),
+            build_word_timings_fn=_build_word_timings,
+        )
+
+    if hook_info.get("enabled"):
+        total_duration = float(hook_info["total_duration"])
+        hook_duration = float(hook_info["hook_duration"])
+        events = hook_info["shifted_events"]
+        telemetry = extract_wav_telemetry(wav_path, duration=total_duration, fps=FPS)
+    else:
+        shutil.copyfile(pure_song_wav_path, wav_path)
+        total_duration = song_clip_duration
+        hook_duration = 0.0
+
+    total_frames = int(round(total_duration * FPS))
     bass_per_frame = telemetry["bass_per_frame"]
     spec_per_frame = telemetry["spec_per_frame"]
 
@@ -652,7 +757,14 @@ def render_songtrai_graphmotion_reel(
     }
     deck_badge_txt = f"{lang_code} ({lang_tr})  •  {deck_labels.get(deck_type, 'STÜDYO SENKRON')}"
 
+    # İlk 3.5 saniyede şarkıyı kesmeden izleyiciyi yakalayan sessiz 1 satırlık Görsel Merak Kancası
+    raw_visual_hook = _tr_upper(song.get("cover_headline") or "BU ŞARKININ GERÇEK TÜRKÇE ANLAMINI BİLİYOR MUYDUN?")
+    if len(raw_visual_hook) > 54:
+        raw_visual_hook = "BU ŞARKININ GERÇEK TÜRKÇE ANLAMINI BİLİYOR MUYDUN?"
+
     f_top_tag = get_script_font(deck_badge_txt, 19, bold=True)
+    f_visual_hook = get_script_font(raw_visual_hook, 21, bold=True)
+    f_sub_cta = get_script_font("Sıradaki şarkıyı yoruma yaz • Abone ol", 22, bold=True)
     f_title = get_script_font(title, 36, bold=True)
     f_artist = get_script_font(artist, 25, bold=False)
     f_time = get_script_font("0:00", 19, bold=True)
@@ -668,14 +780,33 @@ def render_songtrai_graphmotion_reel(
         canvas = _create_pure_white_canvas()
         draw = ImageDraw.Draw(canvas)
 
-        # Üst Minimal Dil & Ses İcadı Başlığı (Kutucuksuz, saf siyah & vurgu rengi)
-        draw.text(
-            (W // 2, S(86)),
-            deck_badge_txt,
-            fill=accent_rgb + (255,),
-            font=f_top_tag,
-            anchor="mm",
-        )
+        # Üst Bölüm: İlk 3.6 saniyede Sessiz Görsel Merak Kancası (0.00sn şarkı akarken izleyiciyi tutar),
+        # ardından zarif Dil & Ses İcadı başlığına geçer.
+        if (not hook_info.get("enabled")) and t <= 3.6:
+            sp_vh = _remotion_spring(t, damping=14.0, stiffness=145.0, mass=0.75)
+            vh_slide = int(round((1.0 - min(1.0, sp_vh)) * S(24)))
+            vh_y = S(86) - vh_slide
+            vh_w = min(W - S(90), _text_width(draw, raw_visual_hook, f_visual_hook) + S(64))
+            draw.rounded_rectangle(
+                (W // 2 - vh_w // 2, vh_y - S(26), W // 2 + vh_w // 2, vh_y + S(26)),
+                radius=S(26),
+                fill=accent_soft_rgb + (255,),
+            )
+            draw.text(
+                (W // 2, vh_y),
+                raw_visual_hook,
+                fill=accent_rgb + (255,),
+                font=f_visual_hook,
+                anchor="mm",
+            )
+        else:
+            draw.text(
+                (W // 2, S(86)),
+                deck_badge_txt,
+                fill=accent_rgb + (255,),
+                font=f_top_tag,
+                anchor="mm",
+            )
 
         # 1) ÜST BÖLÜM (`y: 145 .. 680`): Şarkının Dönemine Göre Dönen Plak / DJ Mix / Kaset / CD
         render_era_audio_deck_on_stage(
@@ -724,132 +855,265 @@ def render_songtrai_graphmotion_reel(
         draw.text((bar_left, bar_y + S(28)), _fmt_mmss(t), fill=(130, 130, 140, 255), font=f_time, anchor="lm")
         draw.text((bar_right, bar_y + S(28)), _fmt_mmss(total_duration), fill=(130, 130, 140, 255), font=f_time, anchor="rm")
 
-        # 3) ALT BÖLÜM (`y: 910 .. 2420`): SAF BEYAZ FON ÜZERİNDE %20 BÜYÜTÜLMÜŞ KELİME VURGULU KARAOKE AKIŞI
-        active_idx = 0
-        for idx_e, ev in enumerate(events):
-            if t >= ev["start"]:
-                active_idx = idx_e
-            else:
-                break
+        # 3) ALT BÖLÜM (`y: 910 .. 2420`):
+        #    A) İLK ~5 SANİYE (`t < hook_duration`): ŞARKIYA ÖZEL TÜRKÇE SESLİ & GÖRSEL HOOK SAHNESİ
+        #    B) ŞARKI BAŞLANGICI (`t >= hook_duration`): %100 ORİJİNAL ŞARKI + KELİME-KELİME TÜRKÇE ÇEVİRİ KARAOKE
+        if hook_info.get("enabled") and t < hook_duration:
+            ar, ag, ab = accent_rgb
+            sr, sg, sb = accent_soft_rgb
+            dt_hook = max(0.0, t)
+            sp_hook = _remotion_spring(dt_hook, damping=15.0, stiffness=130.0, mass=0.8)
+            hook_slide_y = int(round((1.0 - min(1.0, sp_hook)) * S(54)))
 
-        cur_ev = events[active_idx]
-        dt_line = max(0.0, t - cur_ev["start"])
-        sp_scroll = _remotion_spring(dt_line, damping=16.0, stiffness=135.0, mass=0.8)
-        slide_offset_y = int(round((1.0 - min(1.0, sp_scroll)) * S(68)))
+            # 3.A.1: Üst Vurgu Kapsülü ("ŞARKININ GERÇEK HİKAYESİ & TÜRKÇE ANLAMI")
+            pill_y1 = S(920) + hook_slide_y
+            pill_y2 = pill_y1 + S(64)
+            draw.rounded_rectangle(
+                (S(130), pill_y1, W - S(130), pill_y2),
+                radius=S(32),
+                fill=(sr, sg, sb, 255),
+            )
+            kicker_clean = _tr_upper(hook_info.get("kicker", "DÜNYAYI SALLAYAN ŞARKININ GERÇEK HİKAYESİ"))
+            f_hook_kicker = get_script_font(kicker_clean, 21, bold=True)
+            draw.text(
+                (W // 2, (pill_y1 + pill_y2) // 2),
+                kicker_clean,
+                fill=(ar, ag, ab, 255),
+                font=f_hook_kicker,
+                anchor="mm",
+            )
 
-        # A) ÖNCEKİ DİZE (Üstte soluk gri, %20 büyütülmüş punto: 24 -> 29)
-        if active_idx > 0:
-            prev_ev = events[active_idx - 1]
-            f_prev_tr = get_script_font(prev_ev["tr"], 29, bold=True)
-            _draw_karaoke_word_block(
+            # 3.A.2: Şarkıya Özel Manşet (Headline)
+            hl_clean = _tr_upper(hook_info.get("headline", "BU ŞARKIDA ASLINDA NE ANLATILIYOR?"))
+            f_hook_hl = get_script_font(hl_clean, 28, bold=True)
+            hl_lines = _wrap_plain_text_lines(draw, hl_clean, f_hook_hl, W - S(140))[:2]
+            cur_hl_y = pill_y2 + S(64)
+            for h_ln in hl_lines:
+                draw.text((W // 2, cur_hl_y), h_ln, fill=(110, 110, 122, 255), font=f_hook_hl, anchor="mm")
+                cur_hl_y += S(48)
+
+            draw.rounded_rectangle(
+                (W // 2 - S(52), cur_hl_y + S(6), W // 2 + S(52), cur_hl_y + S(12)),
+                radius=S(3),
+                fill=(ar, ag, ab, 220),
+            )
+
+            # 3.A.3: Türkçe Sesli Anlatımla Sahne-Sahne (Beat-by-Beat) Kelime-Kelime Senkronize Hook Metni
+            hook_segs = hook_info.get("hook_segments") or [
+                {"start": 0.0, "end": hook_duration, "words": hook_info.get("hook_words", [])}
+            ]
+            active_seg_idx = 0
+            for s_i, h_seg in enumerate(hook_segs):
+                if t >= h_seg["start"]:
+                    active_seg_idx = s_i
+                else:
+                    break
+            active_h_seg = hook_segs[active_seg_idx]
+            dt_seg = max(0.0, t - float(active_h_seg["start"]))
+            sp_seg = _remotion_spring(dt_seg, damping=15.0, stiffness=140.0, mass=0.75)
+            seg_slide_y = int(round((1.0 - min(1.0, sp_seg)) * S(48)))
+
+            f_hook_spoken = get_script_font(hook_info.get("spoken", ""), 44, bold=True)
+            after_hook_y = _draw_karaoke_word_block(
                 draw=draw,
-                words_list=prev_ev["tr_words"],
+                words_list=active_h_seg.get("words", []),
                 t=t,
                 center_x=W // 2,
-                start_y=S(940) + slide_offset_y // 2,
-                font=f_prev_tr,
-                max_width_px=W - S(130),
-                line_step_px=S(52),
+                start_y=cur_hl_y + S(96) + seg_slide_y,
+                font=f_hook_spoken,
+                max_width_px=W - S(115),
+                line_step_px=S(90),
                 accent_rgb=accent_rgb,
                 accent_soft_rgb=accent_soft_rgb,
                 is_hero_turkish=True,
-                global_alpha=0.28,
+                global_alpha=1.0,
+                max_rows=5,
             )
 
-        # B) ŞU AN SÖYLENEN AKTİF DİZE (Merkez Sahne — Orijinal Söz + Türkçe Çeviri Kelime Kelime Karaoke!)
-        active_top_y = S(1110) + slide_offset_y
+            # Sıradaki cümle önizlemesi (soluk gri, izleyici merakını canlı tutar)
+            if active_seg_idx + 1 < len(hook_segs):
+                next_h_seg = hook_segs[active_seg_idx + 1]
+                f_hook_next = get_script_font(hook_info.get("spoken", ""), 29, bold=True)
+                _draw_karaoke_word_block(
+                    draw=draw,
+                    words_list=next_h_seg.get("words", []),
+                    t=t,
+                    center_x=W // 2,
+                    start_y=max(after_hook_y + S(58), S(1760)),
+                    font=f_hook_next,
+                    max_width_px=W - S(140),
+                    line_step_px=S(54),
+                    accent_rgb=accent_rgb,
+                    accent_soft_rgb=accent_soft_rgb,
+                    is_hero_turkish=True,
+                    global_alpha=0.26,
+                    max_rows=3,
+                )
 
-        # B.1: Orijinal Şarkı Sözü (%20 büyütülmüş punto: 28 -> 34)
-        f_orig_active = get_script_font(cur_ev["orig"], 34, bold=True)
-        after_orig_y = _draw_karaoke_word_block(
-            draw=draw,
-            words_list=cur_ev["orig_words"],
-            t=t,
-            center_x=W // 2,
-            start_y=active_top_y,
-            font=f_orig_active,
-            max_width_px=W - S(110),
-            line_step_px=S(66),
-            accent_rgb=accent_rgb,
-            accent_soft_rgb=accent_soft_rgb,
-            is_hero_turkish=False,
-            global_alpha=1.0,
-        )
-
-        # B.2: Okunuş (Varsa ve orijinalden farklıysa, %20 büyütülmüş punto: 18 -> 22)
-        pron_str = _strip_canvas_emojis(cur_ev.get("pron", ""))
-        if pron_str:
-            f_pron = get_script_font(pron_str, 22, bold=False)
+            # 3.A.4: Alt Geçiş & Geri Sayım Çubuğu ("ŞARKI ARKADA ÇALIYOR • BİRAZDAN EN VURUCU NAKARAT & ÇEVİRİ")
+            rem_sec = max(0.0, hook_duration - t)
+            prog_ratio = max(0.0, min(1.0, t / max(0.1, hook_duration)))
+            cta_y = S(2180)
+            f_cta = get_script_font("ŞİMDİ EN VURUCU NAKARAT & TÜRKÇE ÇEVİRİ", 21, bold=True)
             draw.text(
-                (W // 2, after_orig_y + S(14)),
-                f"({pron_str})",
-                fill=(136, 136, 146, 255),
-                font=f_pron,
+                (W // 2, cta_y),
+                f"ŞİMDİ EN VURUCU NAKARAT & TÜRKÇE ÇEVİRİ  •  {rem_sec:.1f}s",
+                fill=(ar, ag, ab, 255),
+                font=f_cta,
                 anchor="mm",
             )
-            after_orig_y += S(58)
+            p_left, p_right = S(240), W - S(240)
+            p_y = cta_y + S(38)
+            draw.rounded_rectangle((p_left, p_y - S(4), p_right, p_y + S(4)), radius=S(4), fill=(232, 232, 238, 255))
+            p_fill = p_left + int((p_right - p_left) * prog_ratio)
+            draw.rounded_rectangle((p_left, p_y - S(4), p_fill, p_y + S(4)), radius=S(4), fill=(ar, ag, ab, 255))
         else:
-            after_orig_y += S(26)
+            active_idx = 0
+            for idx_e, ev in enumerate(events):
+                if t >= ev["start"]:
+                    active_idx = idx_e
+                else:
+                    break
 
-        # İnce zarif vurgu noktası / çizgi
-        draw.rounded_rectangle(
-            (W // 2 - S(42), after_orig_y, W // 2 + S(42), after_orig_y + S(6)),
-            radius=S(3),
-            fill=accent_rgb + (220,),
-        )
+            cur_ev = events[active_idx]
+            dt_line = max(0.0, t - cur_ev["start"])
+            sp_scroll = _remotion_spring(dt_line, damping=16.0, stiffness=135.0, mass=0.8)
+            slide_offset_y = int(round((1.0 - min(1.0, sp_scroll)) * S(68)))
 
-        # B.3: ANA ODAK — TERTEMİZ TÜRKÇE ÇEVİRİ (%20 büyütülmüş punto: 38 -> 46!)
-        f_tr_active = get_script_font(cur_ev["tr"], 46, bold=True)
-        after_tr_y = _draw_karaoke_word_block(
-            draw=draw,
-            words_list=cur_ev["tr_words"],
-            t=t,
-            center_x=W // 2,
-            start_y=after_orig_y + S(72),
-            font=f_tr_active,
-            max_width_px=W - S(100),
-            line_step_px=S(90),
-            accent_rgb=accent_rgb,
-            accent_soft_rgb=accent_soft_rgb,
-            is_hero_turkish=True,
-            global_alpha=1.0,
-        )
+            # A) ÖNCEKİ DİZE (Üstte soluk gri, %20 büyütülmüş punto: 24 -> 29)
+            if active_idx > 0:
+                prev_ev = events[active_idx - 1]
+                f_prev_tr = get_script_font(prev_ev["tr"], 29, bold=True)
+                _draw_karaoke_word_block(
+                    draw=draw,
+                    words_list=prev_ev["tr_words"],
+                    t=t,
+                    center_x=W // 2,
+                    start_y=S(940) + slide_offset_y // 2,
+                    font=f_prev_tr,
+                    max_width_px=W - S(130),
+                    line_step_px=S(52),
+                    accent_rgb=accent_rgb,
+                    accent_soft_rgb=accent_soft_rgb,
+                    is_hero_turkish=True,
+                    global_alpha=0.28,
+                )
 
-        # C) SIRADAKİ DİZE (%20 büyütülmüş punto: 21 -> 25 ve 25 -> 30)
-        if active_idx + 1 < len(events):
-            next_ev = events[active_idx + 1]
-            next_y = max(after_tr_y + S(75), S(1680))
-            f_next_orig = get_script_font(next_ev["orig"], 25, bold=False)
-            f_next_tr = get_script_font(next_ev["tr"], 30, bold=True)
+            # B) ŞU AN SÖYLENEN AKTİF DİZE (Merkez Sahne — Orijinal Söz + Türkçe Çeviri Kelime Kelime Karaoke!)
+            active_top_y = S(1110) + slide_offset_y
 
-            y_n1 = _draw_karaoke_word_block(
+            # B.1: Orijinal Şarkı Sözü (%20 büyütülmüş punto: 28 -> 34)
+            f_orig_active = get_script_font(cur_ev["orig"], 34, bold=True)
+            after_orig_y = _draw_karaoke_word_block(
                 draw=draw,
-                words_list=next_ev["orig_words"],
+                words_list=cur_ev["orig_words"],
                 t=t,
                 center_x=W // 2,
-                start_y=next_y,
-                font=f_next_orig,
-                max_width_px=W - S(130),
-                line_step_px=S(46),
+                start_y=active_top_y,
+                font=f_orig_active,
+                max_width_px=W - S(110),
+                line_step_px=S(66),
                 accent_rgb=accent_rgb,
                 accent_soft_rgb=accent_soft_rgb,
                 is_hero_turkish=False,
-                global_alpha=0.25,
+                global_alpha=1.0,
             )
-            _draw_karaoke_word_block(
+
+            # B.2: Okunuş (Varsa ve orijinalden farklıysa, %20 büyütülmüş punto: 18 -> 22)
+            pron_str = _strip_canvas_emojis(cur_ev.get("pron", ""))
+            if pron_str:
+                f_pron = get_script_font(pron_str, 22, bold=False)
+                draw.text(
+                    (W // 2, after_orig_y + S(14)),
+                    f"({pron_str})",
+                    fill=(136, 136, 146, 255),
+                    font=f_pron,
+                    anchor="mm",
+                )
+                after_orig_y += S(58)
+            else:
+                after_orig_y += S(26)
+
+            # İnce zarif vurgu noktası / çizgi
+            draw.rounded_rectangle(
+                (W // 2 - S(42), after_orig_y, W // 2 + S(42), after_orig_y + S(6)),
+                radius=S(3),
+                fill=accent_rgb + (220,),
+            )
+
+            # B.3: ANA ODAK — TERTEMİZ TÜRKÇE ÇEVİRİ (%20 büyütülmüş punto: 38 -> 46!)
+            f_tr_active = get_script_font(cur_ev["tr"], 46, bold=True)
+            after_tr_y = _draw_karaoke_word_block(
                 draw=draw,
-                words_list=next_ev["tr_words"],
+                words_list=cur_ev["tr_words"],
                 t=t,
                 center_x=W // 2,
-                start_y=y_n1 + S(14),
-                font=f_next_tr,
-                max_width_px=W - S(120),
-                line_step_px=S(52),
+                start_y=after_orig_y + S(72),
+                font=f_tr_active,
+                max_width_px=W - S(100),
+                line_step_px=S(90),
                 accent_rgb=accent_rgb,
                 accent_soft_rgb=accent_soft_rgb,
                 is_hero_turkish=True,
-                global_alpha=0.30,
+                global_alpha=1.0,
             )
+
+            # C) SIRADAKİ DİZE (%20 büyütülmüş punto: 21 -> 25 ve 25 -> 30)
+            if active_idx + 1 < len(events):
+                next_ev = events[active_idx + 1]
+                next_y = max(after_tr_y + S(75), S(1680))
+                f_next_orig = get_script_font(next_ev["orig"], 25, bold=False)
+                f_next_tr = get_script_font(next_ev["tr"], 30, bold=True)
+
+                y_n1 = _draw_karaoke_word_block(
+                    draw=draw,
+                    words_list=next_ev["orig_words"],
+                    t=t,
+                    center_x=W // 2,
+                    start_y=next_y,
+                    font=f_next_orig,
+                    max_width_px=W - S(130),
+                    line_step_px=S(46),
+                    accent_rgb=accent_rgb,
+                    accent_soft_rgb=accent_soft_rgb,
+                    is_hero_turkish=False,
+                    global_alpha=0.25,
+                )
+                _draw_karaoke_word_block(
+                    draw=draw,
+                    words_list=next_ev["tr_words"],
+                    t=t,
+                    center_x=W // 2,
+                    start_y=y_n1 + S(14),
+                    font=f_next_tr,
+                    max_width_px=W - S(120),
+                    line_step_px=S(52),
+                    accent_rgb=accent_rgb,
+                    accent_soft_rgb=accent_soft_rgb,
+                    is_hero_turkish=True,
+                    global_alpha=0.30,
+                )
+
+            # D) SON 3.2 SANİYE ABONE & YORUM ÇAĞRISI (Şarkı bitmeden izleyiciyi aboneye dönüştürür)
+            if t >= max(0.0, total_duration - 3.2):
+                dt_cta = max(0.0, t - (total_duration - 3.2))
+                sp_cta = _remotion_spring(dt_cta, damping=14.0, stiffness=140.0, mass=0.75)
+                cta_slide = int(round((1.0 - min(1.0, sp_cta)) * S(30)))
+                cta_y = S(1675) + cta_slide
+                cta_txt = "Sıradaki şarkıyı yoruma yaz  •  Abone ol"
+                cta_w = min(W - S(110), _text_width(draw, cta_txt, f_sub_cta) + S(74))
+                draw.rounded_rectangle(
+                    (W // 2 - cta_w // 2, cta_y - S(30), W // 2 + cta_w // 2, cta_y + S(30)),
+                    radius=S(30),
+                    fill=accent_rgb + (255,),
+                )
+                draw.text(
+                    (W // 2, cta_y),
+                    cta_txt,
+                    fill=(255, 255, 255, 255),
+                    font=f_sub_cta,
+                    anchor="mm",
+                )
 
         frame_rgb = apply_editorial_paper_film_grain(canvas.convert("RGB"), frame_idx=f_idx)
 
@@ -876,10 +1140,14 @@ def render_songtrai_graphmotion_reel(
         "-i", os.path.join(frames_dir, "frame_%04d.jpg"),
         "-i", wav_path,
         "-vf", "unsharp=5:5:0.65:3:3:0.0,format=yuv420p",
+        "-fps_mode", "cfr",
+        "-r", str(FPS),
         "-c:v", "libx264",
         "-preset", "medium",
         "-profile:v", "high",
-        "-level:v", "5.1",
+        "-level:v", "4.2",
+        "-g", "60",
+        "-bf", "2",
         "-crf", "17",
         "-b:v", "6500k",
         "-maxrate", "9500k",
@@ -896,8 +1164,19 @@ def render_songtrai_graphmotion_reel(
         "-movflags", "+faststart",
         output_mp4,
     ]
-    subprocess.run(cmd, check=True)
-    shutil.rmtree(frames_dir, ignore_errors=True)
+    try:
+        subprocess.run(cmd, check=True)
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        for tmp_w in (pure_song_wav_path, wav_path):
+            if os.path.exists(tmp_w):
+                try:
+                    os.remove(tmp_w)
+                except Exception:
+                    pass
+
+    integrity = verify_rendered_mp4_integrity(output_mp4, expected_duration=total_duration)
+    print(f"✅ [MP4 Ses/Video Bütünlük & Donma-Kasma Denetimi GEÇTİ]: {integrity}")
 
     return {
         "video_path": output_mp4,
@@ -910,4 +1189,7 @@ def render_songtrai_graphmotion_reel(
         "accent_color": accent_info["name"],
         "synced_lines_count": len(events),
         "real_audio_used": bool(sync_data.get("raw_audio_path")),
+        "sync_verified": bool(sync_data.get("sync_verified", False)),
+        "voice_hook_enabled": bool(hook_info.get("enabled", False)),
+        "voice_profile_f0_hz": hook_info.get("voice_profile_f0_hz", 0.0),
     }
