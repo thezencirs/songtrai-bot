@@ -85,14 +85,14 @@ jobs:
           SONGTRAI_BATCH_COUNT: ${{ github.event.inputs.batch_count || '1' }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # GitHub Actions schedule tetiklemeleri dakikayı kaydırabildiği için her zamanlanmış
-          # çalışmada hem Telegram kuyruğunu erit hem de 3 adet uzun (26.5sn) vurucu YENİ stok video üret!
+          # Yalnızca Telegram'da bekleyen kullanıcı talebi varsa üretir; talep yoksa render yapmadan çıkar
+          # (YouTube 2'li günlük paylaşım yerel Windows Görev Zamanlayıcı ile yapılır — sıfır gereksiz CPU/karbon).
           python src/main.py \
             --language "$SONGTRAI_LANGUAGE" \
             --query "$SONGTRAI_QUERY" \
             --batch-count "$SONGTRAI_BATCH_COUNT" \
             --output output/songtrai_reel_final.mp4 \
-            --setup-bot
+            --only-if-telegram-pending
 
       - name: "📤 Üretilen 2K Şarkı Çeviri Videosu, Kapak ve Kopyala-Yapıştır Metinlerini Artifact Olarak Kaydet"
         if: always() && hashFiles('output/*.mp4') != ''
