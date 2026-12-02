@@ -54,15 +54,15 @@ YOUTUBE_MEGA_VIRAL_QUEUE: List[Tuple[str, str]] = [
     ("ingilizce", "Adele Rolling in the Deep"),
     ("fransizca", "Zaz Je veux"),
     ("ingilizce", "Eminem Mockingbird"),
-    ("ispanyolca", "Shakira Whenever Wherever"),
+    ("ispanyolca", "Shakira La Tortura"),
     ("ingilizce", "Linkin Park In The End"),
-    ("italyanca", "Måneskin Beggin"),
+    ("italyanca", "Måneskin Coraline"),
     ("ingilizce", "Coldplay Viva La Vida"),
     ("arapca", "Amr Diab Habibi Ya Nour El Ain"),
     ("ingilizce", "Sia Chandelier"),
     ("fransizca", "Stromae Tous les mêmes"),
     ("ingilizce", "The Weeknd Save Your Tears"),
-    ("korece", "BTS Dynamite"),
+    ("korece", "BTS Spring Day"),
     ("ingilizce", "Lana Del Rey Young and Beautiful"),
     ("ispanyolca", "Luis Fonsi Despacito"),
     ("ingilizce", "Billie Eilish lovely"),
@@ -91,6 +91,19 @@ YOUTUBE_MEGA_VIRAL_QUEUE: List[Tuple[str, str]] = [
     ("ingilizce", "Ed Sheeran Shape of You"),
     ("ingilizce", "Adele Set Fire to the Rain"),
     ("ingilizce", "Eminem Lose Yourself"),
+    # Akşam 20:00 slotu için ek viral yabancı dil (İngilizce dışı) hitler
+    ("fransizca", "Stromae Alors on danse"),
+    ("ispanyolca", "Daddy Yankee Gasolina"),
+    ("korece", "PSY Gangnam Style"),
+    ("italyanca", "Mahmood & Blanco Brividi"),
+    ("rusca", "Miyagi Minor"),
+    ("arapca", "Nancy Ajram Ah W Noss"),
+    ("almanca", "Rammstein Du hast"),
+    ("japonca", "Fujii Kaze Matsuri"),
+    ("ispanyolca", "Bad Bunny Tití Me Preguntó"),
+    ("fransizca", "Kendji Girac Andalouse"),
+    ("rusca", "Artik & Asti Grustnyy dens"),
+    ("ispanyolca", "Shakira Chantaje"),
 ]
 
 # Kanalda halihazırda yüklü olan 18 şarkının başlangıç listesi (tekrar yüklemeyi önler)
@@ -317,11 +330,12 @@ def mark_youtube_song_uploaded(song: Dict[str, Any], yt_url: str, slot_label: st
     YT_UPLOADED_LEDGER_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def select_next_youtube_viral_song(force_language: str = "otomatik") -> Dict[str, Any]:
+def select_next_youtube_viral_song(force_language: str = "otomatik", slot: str = "") -> Dict[str, Any]:
     """
-    YouTube @gufteai kanalında henüz paylaşılmamış, Türkiye + Global arama hacmi
-    ve viral potansiyeli EN YÜKSEK mega-hit şarkıyı seçer.
-    (Düşük izlenmeli niş Çince/Hintçe şarkılar otomatik YouTube rotasyonuna alınmaz.)
+    Günlük 2 paylaşım kuralı:
+    - Sabah 10:00 slotu  -> Viral İNGİLİZCE mega-hit
+    - Akşam 20:00 slotu  -> Viral BAŞKA DİL mega-hit (Fransızca, İspanyolca, İtalyanca, Arapça, Korece, Japonca, Rusça, Almanca)
+    Düşük aramalı niş Çince/Hintçe şarkılar otomatik YouTube rotasyonuna alınmaz.
     """
     import hashlib
     from song_catalog_10langs import (
@@ -333,47 +347,43 @@ def select_next_youtube_viral_song(force_language: str = "otomatik") -> Dict[str
     )
 
     yt_uploaded = set(load_youtube_uploaded_ids())
-    allowed_yt_langs = ["ingilizce", "fransizca", "ispanyolca", "italyanca", "arapca", "korece", "japonca", "rusca", "almanca"]
+    other_langs = ["fransizca", "ispanyolca", "italyanca", "arapca", "korece", "japonca", "rusca", "almanca"]
 
     norm_lang = normalize_language_key(force_language)
     if norm_lang != "otomatik":
-        for lang_k, q_str in YOUTUBE_MEGA_VIRAL_QUEUE:
-            if lang_k != norm_lang:
-                continue
-            lmeta = LANGUAGE_META.get(lang_k, LANGUAGE_META["ingilizce"])
-            q_hash = hashlib.md5(q_str.strip().lower().encode("utf-8")).hexdigest()[:6]
-            cand_id = f"custom_{lmeta['code'].lower()}_{q_hash}"
-            if cand_id not in yt_uploaded:
-                return build_live_song_concept_from_query(q_str, forced_lang=lang_k, skip_catalog_match=True)
-        for s in SONG_MASTER_CATALOG:
-            if s["language"] == norm_lang and s["id"] not in yt_uploaded:
-                return json.loads(json.dumps(s))
-        ext_hit = _discover_unused_extended_hit(norm_lang, list(yt_uploaded))
-        if ext_hit is not None:
-            return ext_hit
+        slot_langs = [norm_lang]
+    elif slot == "10:00":
+        slot_langs = ["ingilizce"]
+    elif slot == "20:00":
+        slot_langs = other_langs
+    else:
+        slot_langs = ["ingilizce"] + other_langs
 
-    # 1) Öncelik: Yalnızca Mega-Viral, Yüksek Aranan Küresel Hit Kuyruğu
+    # 1) Mega-Viral Yüksek Aranan Kuyruk (slot diline göre filtreli)
     for lang_k, q_str in YOUTUBE_MEGA_VIRAL_QUEUE:
+        if lang_k not in slot_langs:
+            continue
         lmeta = LANGUAGE_META.get(lang_k, LANGUAGE_META["ingilizce"])
         q_hash = hashlib.md5(q_str.strip().lower().encode("utf-8")).hexdigest()[:6]
         cand_id = f"custom_{lmeta['code'].lower()}_{q_hash}"
         if cand_id not in yt_uploaded:
             return build_live_song_concept_from_query(q_str, forced_lang=lang_k, skip_catalog_match=True)
 
-    # 2) Katalogdaki kalan yüksek aranan diller (Çince & Hintçe hariç)
+    # 2) Küratörlü katalogda kalan aynı slot dilindeki şarkılar
     for s in SONG_MASTER_CATALOG:
-        if s["language"] in allowed_yt_langs and s["id"] not in yt_uploaded:
+        if s["language"] in slot_langs and s["id"] not in yt_uploaded:
             return json.loads(json.dumps(s))
 
-    # 3) Genişletilmiş hit havuzu (yalnızca yüksek aranan diller)
-    start_idx = len(yt_uploaded) % len(allowed_yt_langs)
-    for offset in range(len(allowed_yt_langs)):
-        target_l = allowed_yt_langs[(start_idx + offset) % len(allowed_yt_langs)]
+    # 3) Genişletilmiş hit havuzu (yalnızca slot dilleri, dönüşümlü)
+    start_idx = len(yt_uploaded) % len(slot_langs)
+    for offset in range(len(slot_langs)):
+        target_l = slot_langs[(start_idx + offset) % len(slot_langs)]
         ext_hit = _discover_unused_extended_hit(target_l, list(yt_uploaded))
         if ext_hit is not None:
             return ext_hit
 
-    return json.loads(json.dumps(SONG_MASTER_CATALOG[len(yt_uploaded) % len(SONG_MASTER_CATALOG)]))
+    fallback = [s for s in SONG_MASTER_CATALOG if s["language"] in slot_langs] or SONG_MASTER_CATALOG
+    return json.loads(json.dumps(fallback[len(yt_uploaded) % len(fallback)]))
 
 
 def ensure_youtube_chrome_9233(port: int = YOUTUBE_CDP_PORT) -> Optional[str]:
