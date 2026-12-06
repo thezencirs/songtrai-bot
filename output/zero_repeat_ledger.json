@@ -1,8 +1,8 @@
 {
-  "updated_at": "2026-12-03T17:04:25.498143Z",
-  "total_used": 62,
-  "last_song_id": "custom_it_93f541",
-  "last_language": "italyanca",
+  "updated_at": "2026-12-06T17:03:52.362849Z",
+  "total_used": 63,
+  "last_song_id": "custom_fr_f74a58",
+  "last_language": "fransizca",
   "used_ids": [
     "fr_indila_derniere_danse",
     "ru_rauf_faik_detstvo",
@@ -65,6 +65,7 @@
     "custom_en_b58106",
     "custom_es_7fb957",
     "custom_en_4192ef",
-    "custom_it_93f541"
+    "custom_it_93f541",
+    "custom_fr_f74a58"
   ]
 }
