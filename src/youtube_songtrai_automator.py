@@ -24,7 +24,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-import websocket
+try:
+    import websocket
+except ImportError:
+    websocket = None  # type: ignore[assignment]
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

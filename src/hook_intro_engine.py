@@ -28,11 +28,20 @@ import wave
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import edge_tts
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None  # type: ignore[assignment]
 import numpy as np
 import requests
-from gradio_client import Client, handle_file
-from scipy import signal
+try:
+    from gradio_client import Client, handle_file
+except ImportError:
+    Client = handle_file = None  # type: ignore[assignment]
+try:
+    from scipy import signal
+except ImportError:
+    signal = None  # type: ignore[assignment]
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 HOOK_CACHE_DIR = BASE_DIR / "assets" / "hook_cache"
