@@ -3310,46 +3310,61 @@ def _slugify_hashtag(text: str) -> str:
 
 def build_pure_copy_paste_caption(song: Dict[str, Any]) -> str:
     """
-    Mesaj 2 (%100 Saf, Kısa ve SEO Uyumlu Kopyala-Yapıştır Sosyal Medya Açıklaması):
+    Mesaj 2 (%100 Saf, Viral Instagram Reels & Shorts SEO Uyumlu Kopyala-Yapıştır Açıklaması):
     Sıfır sarmalayıcı başlık! Doğrudan kopyalanıp Instagram Reels / TikTok / YouTube Shorts'a yapıştırılır.
+    1) İlk 125 karakter ("devamı..." öncesi): Merak uyandırıcı Viral Hook + Arama Anahtar Kelimesi
+    2) Şarkının Gerçek Hikayesi (Samimi anlatım)
+    3) En Vurucu Nakarat Dizeleri & Doğru Türkçe Çevirisi (1️⃣..4️⃣)
+    4) Kaydetme (Save) ve Arkadaşına Gönderme (DM Share) algoritma tetikleyicisi + Niş SEO Etiketleri
     """
     flag = song.get("flag", "🎵")
     lang_tr = song.get("language_tr", "İngilizce")
     artist = song.get("artist", "")
     title = song.get("title", "")
     hook = (song.get("viral_hook", "") or "").strip()
+    ig_seo_hook = (song.get("ig_seo_hook") or "").strip()
+    ig_save_cta = (song.get("ig_save_cta") or "Gece kulaklıkla tekrar dinlemek için kaydet 📌 ve bu şarkıyı seven bir arkadaşına gönder 🤍").strip()
     lmeta = LANGUAGE_META.get(song.get("language", "ingilizce"), LANGUAGE_META["ingilizce"])
 
-    # En vurucu tek cümlelik Türkçe alıntıyı seç (mırıldanma satırları yerine en anlamlı edebi dize)
-    stanzas = song.get("curated_stanzas") or song.get("stanzas") or []
-    best_tr_quote = ""
-    for st_cand in stanzas:
-        cand_tr = (st_cand.get("tr") or "").strip()
-        if len(cand_tr) >= 24:
-            best_tr_quote = cand_tr
-            break
-    if not best_tr_quote and stanzas:
-        best_tr_quote = max((s.get("tr") or "").strip() for s in stanzas)
-
-    # Hook metnini tek cümlelik kısa SEO özetine indirge
-    short_hook = hook.split(".")[0].strip() + "." if "." in hook else hook
-
+    stanzas = song.get("stanzas") or song.get("curated_stanzas") or []
     artist_tag = _slugify_hashtag(artist)
     title_tag = _slugify_hashtag(title)
     extra_tags = " ".join(f"#{t}" for t in [artist_tag, title_tag] if t)
 
+    top_line = ig_seo_hook if ig_seo_hook else f"{flag} {artist} — “{title}” Şarkısının Gerçek Hikayesi ve Türkçe Çevirisi 🎶✨"
     lines = [
-        f"{flag} {artist} — “{title}” Türkçe Çeviri ve Anlamı 🎶✨",
-        f"",
+        top_line,
+        f"{flag} {artist} — “{title}” ({lang_tr} Şarkı Çevirisi)",
+        "",
     ]
-    if best_tr_quote:
-        lines.append(f"💬 “{best_tr_quote}”")
-    if short_hook:
-        lines.append(f"{short_hook}")
+    if hook:
+        lines.append(f"💡 Şarkının Hikayesi: {hook}")
+        lines.append("")
+
+    num_badges = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
+    added_count = 0
+    seen_tr = set()
+    for st_cand in stanzas:
+        orig_ln = (st_cand.get("orig") or "").strip()
+        tr_ln = (st_cand.get("tr") or "").strip()
+        if not orig_ln or not tr_ln or len(tr_ln) < 12:
+            continue
+        if tr_ln.lower() in seen_tr:
+            continue
+        seen_tr.add(tr_ln.lower())
+        badge = num_badges[added_count] if added_count < len(num_badges) else "•"
+        lines.append(f"{badge} “{orig_ln}”")
+        lines.append(f"🇹🇷 {tr_ln}")
+        lines.append("")
+        added_count += 1
+        if added_count >= 4:
+            break
+
     lines.extend([
-        f"",
-        f"📌 En sevdiğiniz dize hangisi? Çevirisini istediğiniz şarkıyı yorumlara yazın, kaydetmeyi unutmayın! 👇",
-        f"",
-        f"#şarkıçevirileri #türkçeçeviri #şarkıanlamı {lmeta['tag']} {extra_tags} #keşfet #reels #lyrics #çevirişarkılar".replace("  ", " "),
+        f"📌 {ig_save_cta}",
+        "💬 Sıradaki çevirisini yapmamızı istediğiniz şarkıyı yorumlara yazın! 👇",
+        "",
+        f"🔍 {artist} {title} Türkçe çeviri, {lang_tr} şarkı çevirileri, şarkıların gerçek anlamı, Türkçe altyazılı şarkılar",
+        f"#şarkıçevirileri #türkçeçeviri #şarkılarınanlamı {lmeta['tag']} {extra_tags} #keşfet #reelsinstagram #lyrics #çevirişarkılar".replace("  ", " "),
     ])
     return "\n".join(lines)

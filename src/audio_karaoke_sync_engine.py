@@ -91,6 +91,20 @@ CURATED_POETIC_TRANSLATIONS: Dict[str, str] = {
     "til the light leaves my eyes": "Gözlerimdeki ışık tamamen sönene kadar",
     "i don't know what i'm crying for": "Neden ağladığımı bile bilmiyorum",
     "i don't think i could love you more": "Seni bundan daha fazla sevmem imkânsız",
+    # Miley Cyrus - Flowers (Chorus Climax)
+    "i can buy myself flowers": "Kendi çiçeklerimi kendim de alabilirim",
+    "write my name in the sand": "Adımı kumsala tek başıma da yazarım",
+    "talk to myself for hours": "Saatlerce kendi kendimle dertleşebilirim",
+    "say things you don't understand": "Senin hiçbir zaman anlayamayacağın o duyguları konuşurum",
+    "i can take myself dancing": "Kendimi tek başıma dansa da çıkarabilirim",
+    "and i can hold my own hand": "Ve düştüğümde kendi elimi kendim tutabilirim",
+    "yeah i can love me better than you can": "Evet, ben kendimi senin beni sevdiğinden çok daha güzel sevebilirim",
+    "i can love me better than you can": "Ben kendimi senin beni sevdiğinden çok daha güzel sevebilirim",
+    "can love me better i can love me better baby": "Kendimi senden çok daha güzel, çok daha içten sevebilirim",
+    "paint my nails cherry red": "Tırnaklarımı kiraz kırmızısına boyuyorum",
+    "match the roses that you left": "Tıpkı ardında bıraktığın o solmuş güllerin renginde",
+    "no remorse no regret": "İçimde ne bir pişmanlık var ne de bir keşke",
+    "i forgive every word you said": "Bana söylediğin her ağır sözü artık affedip geride bıraktım",
     # Rauf & Faik - Детство
     "и я скажу тебе при встрече как же тесен мир": "Ve karşılaştığımızda sana diyeceğim ki: Dünya ne kadar küçükmüş",
     "ты за стеной жила все эти десять лет увы": "Meğer tam on yıl boyunca sadece bir duvar ötemde yaşamışsın",
@@ -666,6 +680,7 @@ def synchronize_song_karaoke_timeline(
 
     # Whisper segmentleri ile LRCLIB resmi zamanlı sözlerini eşleştirerek tam `t_offset` bul
     matched_events: List[Dict[str, Any]] = []
+    best_offset: Optional[float] = None
     audio_trim_start = 0.0
     actual_duration = target_duration
 
@@ -878,11 +893,15 @@ def synchronize_song_karaoke_timeline(
                 matched_events[i]["end"],
             )
 
+    sync_verified = bool(best_offset is not None and len(matched_events) >= 4 and len(whisper_segs) >= 2)
     sync_result = {
         "raw_audio_path": str(raw_audio_path) if raw_audio_path else "",
         "audio_trim_start": round(audio_trim_start, 3),
         "duration": actual_duration,
         "events": matched_events,
+        "sync_verified": sync_verified,
+        "whisper_segments_count": len(whisper_segs),
+        "lrc_consensus_offset": round(best_offset, 3) if best_offset is not None else None,
     }
     return audit_and_repair_sync_events_before_render(song, sync_result, _build_word_timings)
 
@@ -929,7 +948,16 @@ def prepare_trimmed_song_wav_and_telemetry(
             wf.writeframes(zeros.tobytes())
 
     # Gerçek ses dalgasından kare bazlı (30 FPS) bas enerjisi ve 16-bant FFT spektrumu çıkar
-    total_frames = int(duration * fps)
+    return extract_wav_telemetry(out_wav_path, duration=duration, fps=fps)
+
+
+def extract_wav_telemetry(
+    out_wav_path: str,
+    duration: float,
+    fps: int = 30,
+) -> Dict[str, Any]:
+    """Verilen WAV dosyasından kare bazlı (30 FPS) bas enerjisi ve 16-bant FFT spektrumu çıkarır."""
+    total_frames = int(round(duration * fps))
     bass_per_frame: List[float] = []
     spec_per_frame: List[List[float]] = []
 
